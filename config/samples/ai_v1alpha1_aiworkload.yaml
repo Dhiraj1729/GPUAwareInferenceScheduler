@@ -1,0 +1,15 @@
+apiVersion: ai.dhiraj.io/v1alpha1
+kind: AIWorkload
+metadata:
+  name: mock-llama
+  namespace: ai-workloads
+spec:
+  image: gpu-aware-inference-scheduler/mock-inference:dev
+  replicas: 2
+  port: 8080
+  gpu:
+    product: A100
+    count: 1
+  resources:
+    cpu: 100m
+    memory: 128Mi

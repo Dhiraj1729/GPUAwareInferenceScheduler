@@ -1,0 +1,6 @@
+apiVersion: v2
+name: inference-gateway
+description: Single-replica CPU-only inference request gateway
+type: application
+version: 0.1.0
+appVersion: dev

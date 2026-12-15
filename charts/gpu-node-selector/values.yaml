@@ -1,0 +1,9 @@
+operator:
+  image: gpu-aware-inference-scheduler/operator:dev
+  imageID: ""
+plugin:
+  # Simulated devices per GPU node; valid range: 1..256.
+  devices: 2
+  image: gpu-aware-inference-scheduler/fake-device-plugin:dev
+  imageID: ""
+imagePullPolicy: IfNotPresent

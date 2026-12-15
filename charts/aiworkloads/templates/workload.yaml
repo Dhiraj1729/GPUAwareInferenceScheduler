@@ -1,0 +1,27 @@
+apiVersion: ai.dhiraj.io/v1alpha1
+kind: AIWorkload
+metadata:
+  name: {{ .Values.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: gpu-aware-inference-scheduler
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  image: {{ .Values.image | quote }}
+  replicas: {{ .Values.replicas }}
+  port: {{ .Values.port }}
+  {{- with .Values.simulation }}
+  simulation:
+    concurrency: {{ .concurrency }}
+    queueCapacity: {{ .queueCapacity }}
+    baseDelayMs: {{ .baseDelayMs }}
+    workUnitDelayMs: {{ .workUnitDelayMs }}
+    maxWorkUnits: {{ .maxWorkUnits }}
+  {{- end }}
+  gpu:
+    product: {{ .Values.gpu.product | quote }}
+    count: {{ .Values.gpu.count }}
+  resources:
+    cpu: {{ .Values.resources.cpu | quote }}
+    memory: {{ .Values.resources.memory | quote }}

@@ -1,0 +1,21 @@
+image: gpu-aware-inference-scheduler/inference-gateway:dev
+# Config/image digest annotation forces a rollout when a mutable tag is rebuilt.
+imageID: ""
+imagePullPolicy: IfNotPresent
+# Independent request ledgers require exactly one replica in v1.
+replicaCount: 1
+routing:
+  policy: round_robin # round_robin | least_queue | weighted
+# Install this chart in the backend Service's namespace.
+backend:
+  service: mock-llama
+service:
+  port: 8080
+nodeSelector:
+  ai.dhiraj.io/cpu-node: "true"
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi

@@ -1,0 +1,16 @@
+name: mock-llama
+image: gpu-aware-inference-scheduler/mock-inference:dev
+replicas: 2
+port: 8080
+simulation:
+  concurrency: 2
+  queueCapacity: 16
+  baseDelayMs: 10
+  workUnitDelayMs: 1
+  maxWorkUnits: 256
+gpu:
+  product: A100
+  count: 1
+resources:
+  cpu: 100m
+  memory: 128Mi

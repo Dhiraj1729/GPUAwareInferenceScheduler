@@ -1,0 +1,38 @@
+# GPU-aware inference scheduler implementation plan
+
+Created 9 December 2026. This plan supersedes the copied GPUNodeSelector planning bundle for this project. Milestones are sequential checkpoints, not calendar dates. The original project and its historical evidence remain untouched. No Git repository, commit, remote, or publication is assumed.
+
+Status on 15 December 2026: Days 1–10 are implemented. [Day 5](day-05.md) records discovery/forwarding; [Day 6](day-06.md) round robin/stats; [Day 7](day-07.md) least queue; [Day 8](day-08.md) weighted routing; [Day 9](day-09.md) the built image archive, chart and Helm desired-state upgrades; [Day 10](day-10.md) all-policy local failure acceptance and bounded lifecycle checks. All three policies are available, with round robin still the default. The user reports completing the manual deployment/routing steps; Day 10 itself uses local HTTP and controlled EndpointSlices, with no cluster mutations. Automated live integration remains Day 13. Next is Day 11's bounded load generator and CSV summaries.
+
+## Boundaries and decisions
+
+- Kubernetes' default scheduler still places pods. The existing operator owns each AIWorkload's Deployment and Service; it does not route requests.
+- A separate, single-replica gateway selects ready pod endpoints directly. Start with one gateway per backend Service/model pool; do not mix arbitrary model deployments. Helm owns its Deployment, Service, service account, and namespace-scoped EndpointSlice read permissions. No leader election or distributed queue accounting in v1.
+- Keep the existing Go module and API group, existing chart directories, UID-based selectors, security settings, and device-plugin behavior. New images use `gpu-aware-inference-scheduler/*`. Do not mass-rename Go imports.
+- Use isolated Colima/Minikube profile and Kubernetes context `gpu-aware-inference-scheduler`, Docker context `colima-gpu-aware-inference-scheduler`, and platform Helm release `gpu-aware-inference-scheduler`. Never use the original `gpu-node-selector` profiles or the unrelated `hsm` context. Put the new creation marker under `work/inference-scheduler/environment/`; a copied old marker is historical evidence, not authorization.
+- Do not start/provision a cluster during the initial local implementation checkpoint. Live milestones require the isolated profile's identity/ownership checks and real running cluster evidence.
+- Retain the POST /inference prompt/response contract. Derive request cost from UTF-8 prompt bytes; this makes size repeatable without introducing a fake token counter. Backend configuration belongs in an optional, validated `spec.simulation` object and chart values, not a free-form environment escape hatch.
+- No Prometheus/Grafana additions. Existing controller-runtime indirect metrics dependencies are inherited. All new GPU signals are explicitly simulated.
+
+## Code-informed milestones and exit gates
+
+| Day | Work and expected files | Exit gate |
+| --- | --- | --- |
+| 1 | Audit copied files, source identity, missing ignores, toolchain, baseline checks, profiles and ownership. Isolate active scripts/manifests/images; retain old `docs/planning/` and `work/day-*` as historical. | Baseline evidence saved; original project unchanged; foreign contexts rejected; no cluster mutation. |
+| 2 | Record [API and routing contracts](design.md). Define request cost, bounded admission, atomic stats, timeout/failure behavior, policies, discovery, and chart configuration. | Reviewable contract with units, defaults, formulas and failure semantics; no invented measurements. |
+| 3 | Extend `internal/mockinference`, `cmd/mock-inference`, API/builders, AIWorkload chart and generated schemas. Implement controlled service time, bounded concurrency and FIFO waiting. | Existing HTTP compatibility; invalid config/payloads rejected; saturation, FIFO and cancellation tests pass. |
+| 4 | Expose GET /stats; coherent active/queued work, counters, latency and readiness; simulated occupancy. Document and test simultaneous transitions and shutdown. | Counter invariants, capacity bounds, cancellation recovery and race tests pass; Helm/API admission cover simulation settings. Initial implementation checkpoint. |
+| 5 | Add `cmd/inference-gateway`, `internal/gateway`; namespace-scoped EndpointSlice discovery filtered by backend Service label, ready/nonterminating endpoints, named HTTP port. Bounded polling with expiry; direct pod forwarding. | Fake-client endpoint add/remove/readiness/IPv4/IPv6 and httptest forwarding tests; no ClusterIP forwarding. |
+| 6 | Round robin over a stable ordered eligible endpoint set. Bounded global gateway admission. | Rotation, membership changes, no eligible endpoints, and concurrency tests; policy never ranks load. |
+| 7 | Least queue with fresh backend stats and conservative local reservations. | Routing considers backend active + queued + unacknowledged assignments; concurrent selection/stats refresh tests; no double release. |
+| 8 | Dynamic weighted routing using documented capacity, request-size service estimate and outstanding work formula. | Deterministic seeded tests show capacity/load/size affect selection; no GPU-utilization-only score. |
+| 9 | Separate gateway chart, schema/template guards, single replica/Recreate strategy, least privilege/security/probes/resources; image build/load integration. | All valid policies render; unsupported values rejected even with schema checks skipped; policy changes alter pod spec and roll out via Helm upgrade. |
+| 10 | Stale stats/discovery, endpoint removal, slow/failing backends, cancellation, graceful shutdown, overload; bound request body/response, transports, poll workers and gateway concurrency. | Failure matrix tests; no automatic retry of POST after dispatch; no unbounded internal queue or goroutine fan-out. |
+| 11 | `cmd/inference-load` and summary code. Fixed worker count, deterministic request distribution, one CSV row per attempted request; real wall-clock throughput, p50/p95, errors, per-backend counts. | Quantile/error/CSV tests; canceled/failed requests included; response policy/backend recorded and mismatches fail comparisons. |
+| 12 | Repeat balanced, unequal-capacity and failure/overload comparisons with identical settings, seeds, sizes, concurrency and counts per policy. | Retain raw CSV, configuration, repetitions and summaries. Report actual results and limitations; localhost results labeled separately from Kubernetes. |
+| 13 | Isolated Kubernetes integration: operator + plugin + varied backend pools + gateway; ready endpoint churn, policy Helm upgrade, overload/timeouts; inherited regression. | Real cluster evidence including chosen pod identities, updated policy and replacement endpoints. Envtest alone cannot prove scheduling or Helm rollouts. |
+| 14 | Update architecture/demo/troubleshooting, measured results and handoff. | Every acceptance claim has evidence; list deferred live checks explicitly; preserve original project; no publication without instruction. |
+
+## Validation and reporting
+
+Use focused tests while editing, then `make verify-local` for format, vet, Go tests/builds, generation, Helm/shell guards, envtest and race checks. On this Mac the full race suite needs the documented SDK override. `make verify` includes live cluster mutations and must only run against the guarded isolated profile; it now tolerates the copy's absence of Git. Never call a historical work log current evidence. Save current logs under `work/inference-scheduler/` and report exact changed files, commands/outcomes, risks, and next milestone in [progress.md](progress.md).
