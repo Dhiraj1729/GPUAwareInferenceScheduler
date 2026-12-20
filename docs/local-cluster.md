@@ -1,6 +1,6 @@
 # Local cluster lifecycle
 
-Commands in this guide target the isolated inference scheduler profile. Inherited validation results describe the original GPUNodeSelector project; see [current checks and remaining work](inference-scheduler/progress.md).
+For installation/build/deployment from a Mac, start with the [README](../README.md). Commands here target only the isolated inference scheduler profile. Current native ARM64 runtime and lifecycle evidence is summarized in the [final handoff](inference-scheduler/final-handoff.md); historical placement records remain explicitly historical.
 
 For Helm deployment of the platform and mock Llama AIWorkloads, see [Helm deployment](helm.md). Keep Helm and legacy kubectl ownership separate; remove persistent Helm workloads before isolated demos.
 

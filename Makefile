@@ -10,6 +10,9 @@ help:
 	@echo 'Local checks (no project cluster): verify-local; live checks: verify'
 	@echo 'Gateway: gateway-image (local archive) helm-gateway helm-gateway-status helm-gateway-remove'
 	@echo 'Gateway failure acceptance (local HTTP): gateway-failure-test'
+	@echo 'Inference load client: load-build load-test; bin/inference-load -help'
+	@echo 'Local repeated policy comparisons: bench-build bench-test benchmark-local'
+	@echo 'Owned Kubernetes gateway acceptance: gateway-integration (requires loaded day13 images and Helm platform)'
 tools:
 	/bin/bash scripts/install-tools.sh
 doctor:
@@ -63,6 +66,28 @@ build:
 	$(GO) build -o $(LOCALBIN)/mock-inference ./cmd/mock-inference
 	$(GO) build -o $(LOCALBIN)/fake-device-plugin ./cmd/fake-device-plugin
 	$(GO) build -o $(LOCALBIN)/inference-gateway ./cmd/inference-gateway
+	$(GO) build -o $(LOCALBIN)/inference-load ./cmd/inference-load
+	$(GO) build -o $(LOCALBIN)/inference-bench ./cmd/inference-bench
+
+.PHONY: bench-build bench-test benchmark-local
+bench-build:
+	mkdir -p $(LOCALBIN)
+	$(GO) build -o $(LOCALBIN)/inference-bench ./cmd/inference-bench
+bench-test:
+	$(GO) test -count=1 -timeout=90s ./internal/inferencebench ./cmd/inference-bench ./internal/inferenceload ./cmd/inference-load
+benchmark-local: bench-build
+	$(LOCALBIN)/inference-bench
+
+.PHONY: load-build load-test
+load-build:
+	mkdir -p $(LOCALBIN)
+	$(GO) build -o $(LOCALBIN)/inference-load ./cmd/inference-load
+load-test:
+	$(GO) test -count=1 -timeout=90s ./internal/inferenceload ./cmd/inference-load
+.PHONY: gateway-integration
+gateway-integration: load-build
+	/bin/bash scripts/gateway-integration.sh
+export GATEWAY_EVIDENCE_ROOT
 install: manifests
 	/bin/bash scripts/install-crd.sh
 api-smoke:
@@ -117,7 +142,10 @@ gateway-chart:
 	helm package charts/inference-gateway --destination work/inference-scheduler/day-09/charts
 image-test:
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/images -p 'test_*.py' -v
-verify-local: fmt-check vet test build check-generated helm-test shell-test image-test envtest race
+verify-local: fmt-check vet test build check-generated helm-test shell-test image-test integration-test envtest race
+.PHONY: integration-test
+integration-test:
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/integration -p 'test_*.py' -v
 lifecycle-check:
 	/bin/bash scripts/lifecycle-proof.sh
 verify:

@@ -1,6 +1,58 @@
 # Exact changed-file inventory
 
-Updated 15 December 2026, including Days 1–10. Relative to the inspected initial copy. All paths are relative to `/Users/dhirajsriharsha/Preparation/GPUAwareInferenceScheduler`. `bin/` build outputs, Python caches and ignored `work/inference-scheduler/` evidence are omitted. Ignore files were restored then extended. The original project is unchanged. Per-day changes are listed in the [Day 5](day-05.md), [Day 6](day-06.md), [Day 7](day-07.md), [Day 8](day-08.md), [Day 9](day-09.md) and [Day 10](day-10.md) handoffs.
+Updated 21 December 2026, including all fourteen checkpoints. Relative to the inspected initial copy. All paths are relative to `/Users/dhirajsriharsha/Preparation/GPUAwareInferenceScheduler`. `bin/` build outputs, Python caches and ignored `work/inference-scheduler/` evidence are omitted. Ignore files were restored then extended. The original project is unchanged. Per-day changes are listed in the [Day 5](day-05.md), [Day 6](day-06.md), [Day 7](day-07.md), [Day 8](day-08.md), [Day 9](day-09.md), [Day 10](day-10.md), [Day 11](day-11.md), [Day 12](day-12.md), [Day 13](day-13.md) and [Day 14](day-14.md) handoffs.
+
+## Day 14 documentation and final handoff
+
+| Path | Change |
+| --- | --- |
+| `README.md` | Rewritten complete Mac build/deployment/demo guide with block diagrams |
+| `docs/architecture.md`, `docs/troubleshooting.md`, `docs/toolchain.md` | Rewritten current architecture, operational diagnostics and toolchain |
+| `docs/placement-examples.md`, `docs/toolchain-history.md` | Preserved prior optional commands and historical notes |
+| `docs/demo.md`, `docs/local-cluster.md`, `docs/helm.md` | Clarified primary walkthrough versus optional/inherited paths |
+| `docs/inference-scheduler/final-handoff.md`, `docs/inference-scheduler/day-14.md` | Added acceptance/evidence/limits and final checkpoint |
+| `docs/inference-scheduler/implementation-plan.md`, `docs/inference-scheduler/progress.md`, `docs/inference-scheduler/changed-files.md` | Updated completion and inventory |
+
+## Day 13 live integration and verification fixes
+
+| Path | Change |
+| --- | --- |
+| `tests/integration/gateway_live.py`, `tests/integration/test_gateway_live.py` | Added live suite and local cleanup/membership guard tests |
+| `scripts/gateway-integration.sh`, `scripts/test-gateway-integration-guards.sh` | Added guarded live entry point and foreign-context checks |
+| `scripts/helm.sh`, `scripts/lib/workload-placement.jq`, `scripts/test-helm-placement.sh` | Fixed terminal-history placement verification with regression coverage |
+| `internal/gateway/server.go` | Added admission-stop/drain-complete logs |
+| `internal/inferenceload/config.go`, `internal/inferenceload/summary_test.go` | Added prefixed inference endpoint support/test |
+| `Makefile` | Added live target and local guard checks |
+| `docs/gateway-integration.md`, `docs/inference-scheduler/day-13.md` | Added live workflow, evidence and limits |
+| `README.md`, `docs/inference-gateway.md`, `docs/inference-load.md` | Updated current deployment/client guidance |
+| `docs/inference-scheduler/design.md`, `docs/inference-scheduler/implementation-plan.md`, `docs/inference-scheduler/progress.md`, `docs/inference-scheduler/changed-files.md` | Updated contract/status/inventory |
+
+## Day 12 local benchmark and results
+
+| Path | Change |
+| --- | --- |
+| `cmd/inference-bench/main.go`, `cmd/inference-bench/main_test.go` | Added benchmark CLI and validation/cancellation checks |
+| `internal/inferencebench/config.go`, `internal/inferencebench/fixture.go`, `internal/inferencebench/run.go` | Added scenarios, fresh local fixtures, event schedule and experiment runner |
+| `internal/inferencebench/analyze.go`, `internal/inferencebench/report.go`, `internal/inferencebench/bench_test.go` | Added artifact validation, recovery/aggregate reports and checks |
+| `internal/inferenceload/config.go`, `internal/inferenceload/client.go`, `internal/inferenceload/run.go`, `internal/inferenceload/summary.go`, `internal/inferenceload/run_test.go`, `internal/inferenceload/summary_test.go`, `cmd/inference-load/main.go` | Added pacing, measurement hook, timestamps, comparisons and checks |
+| `Makefile` | Added benchmark targets and sixth native executable |
+| `README.md`, `docs/inference-load.md` | Updated entry points and client semantics |
+| `docs/inference-bench.md`, `docs/inference-scheduler/day-12.md` | Added usage/scenarios and measured results/handoff |
+| `docs/inference-scheduler/design.md`, `docs/inference-scheduler/implementation-plan.md`, `docs/inference-scheduler/progress.md`, `docs/inference-scheduler/changed-files.md` | Updated contract/status/inventory |
+
+## Day 11 load client and summaries
+
+| Path | Change |
+| --- | --- |
+| `cmd/inference-load/main.go`, `cmd/inference-load/main_test.go` | Added CLI and input/result/cancellation tests |
+| `internal/inferenceload/config.go`, `internal/inferenceload/client.go` | Added config/snapshot and bounded HTTP observations |
+| `internal/inferenceload/run.go`, `internal/inferenceload/summary.go` | Added phases, artifacts, CSV, metrics and comparison guard |
+| `internal/inferenceload/summary_test.go`, `internal/inferenceload/run_test.go`, `internal/inferenceload/gateway_test.go` | Added metric/HTTP/concurrency/cancellation/real gateway checks |
+| `Makefile` | Added load targets and native executable build |
+| `README.md`, `docs/inference-gateway.md` | Linked the load-client workflow |
+| `docs/inference-load.md` | Added usage, measurement semantics and limits |
+| `docs/inference-scheduler/day-11.md` | Added handoff and evidence |
+| `docs/inference-scheduler/design.md`, `docs/inference-scheduler/implementation-plan.md`, `docs/inference-scheduler/progress.md`, `docs/inference-scheduler/changed-files.md` | Updated contract/status/inventory |
 
 ## Day 10 failure acceptance
 

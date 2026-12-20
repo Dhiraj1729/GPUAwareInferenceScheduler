@@ -1,70 +1,227 @@
 # GPU-Aware Inference Scheduler
 
-This project extends a copy of GPUNodeSelector with request-level inference routing. The [implementation plan](docs/inference-scheduler/implementation-plan.md), [design](docs/inference-scheduler/design.md), and [current progress](docs/inference-scheduler/progress.md) describe the extension. The bounded mock backend, `/stats`, and [gateway with all three routing policies plus image/Helm packaging](docs/inference-gateway.md) are implemented. Round robin remains the default; least queue minimizes outstanding request counts, and weighted routing favors capacity, shorter simulated service time and less outstanding work probabilistically. `make gateway-image gateway-chart` builds a local Linux image archive and standalone chart without starting a cluster.
+A Go/Kubernetes project that **places GPU-requesting workloads on an eligible node and routes inference requests to individual ready backend pods**. It includes an operator, fake GPU device plugin, bounded mock inference server, gateway, load client and benchmark runner.
 
-This copy uses the isolated `gpu-aware-inference-scheduler` Kubernetes/Minikube/Colima profile and `colima-gpu-aware-inference-scheduler` Docker context. Existing `docs/planning/` and `work/day-*` describe the original project and are historical. Current evidence goes under `work/inference-scheduler/`. The user reports completing the manual deployment/routing steps; automated live failure acceptance remains Day 13. [Day 10](docs/inference-scheduler/day-10.md) adds local failure acceptance across all three policies with `make gateway-failure-test`. Use `make verify-local` for the full local checks; `make verify` also operates on the isolated project cluster. The Go module and platform chart directory retain their existing names for compatibility.
+Kubernetes scheduling, device allocation, discovery and pod lifecycle are real. GPU devices and inference work are simulated: no NVIDIA hardware, CUDA, model download or paid API is needed. Native **Apple Silicon macOS** and Linux ARM64 containers have been exercised; Intel/AMD64 runtime deployment has not been validated.
 
-GPU Node Selector is a Kubernetes operator for declarative GPU workloads. Submit an `AIWorkload` with a container image, replica count, GPU product and GPU count per replica. The operator maintains its Deployment and Service, while Kubernetes schedules Pods and allocates devices. A local fake GPU plugin and mock Llama inference server make placement, capacity exhaustion, updates and recovery reproducible on a laptop.
+Follow the numbered Mac walkthrough in order. Commands assume a source checkout/copy already exists. On another Mac, replace the example `cd` path with your project directory.
 
-The Kubernetes control plane and device allocation are real. The GPUs and inference computation are simulated: two fake device IDs by default, no NVIDIA hardware, CUDA, model downloads or external AI API. This makes the system inexpensive to reproduce while keeping the scheduling and reconciliation problems visible.
+- [Project flow](#project-flow)
+- [1. Prepare your Mac](#1-prepare-your-mac)
+- [2. Install project tools](#2-install-project-tools)
+- [3. Build the Go programs](#3-build-the-go-programs)
+- [4. Start Kubernetes](#4-start-kubernetes)
+- [5. Build and load images](#5-build-and-load-images)
+- [6. Deploy the applications](#6-deploy-the-applications)
+- [7. Send inference requests](#7-send-inference-requests)
+- [8. Change routing policy](#8-change-routing-policy)
+- [9. Generate load and compare policies](#9-generate-load-and-compare-policies)
+- [10. Stop and resume](#10-stop-and-resume)
+- [Rebuild changes](#rebuild-changes), [tests](#verification), [uninstall](#uninstall-or-permanently-delete), [troubleshooting](#troubleshooting)
+- [Results, limits and handoff](#results-limits-and-handoff)
 
-## How it works
+## Project flow
+
+### Inference path
 
 ```mermaid
 flowchart LR
-  User[AIWorkload: image, replicas, GPU product/count] --> Operator[Go operator]
-  Operator --> Deployment[Owned Deployment and Service]
-  Deployment --> Pods[Pods: GPU requests, selectors, toleration]
-  Pods --> Scheduler[Default Kubernetes scheduler]
-  Scheduler --> Kubelet[GPU worker kubelet]
-  Plugin[Fake device plugin: two devices] -->|register / advertise| Kubelet
-  Kubelet -->|Allocate device IDs| Plugin
-  Kubelet -->|inject FAKE_GPU_DEVICES| Mock[CPU-only mock inference server]
-  Mock --> HTTP[health / readiness / device / inference HTTP]
+  Client["Mac terminal<br/>curl / inference-load"]
+  Forward["kubectl port-forward<br/>localhost:18081"]
+  API["Kubernetes API<br/>ready EndpointSlices"]
+  subgraph CPU["CPU worker"]
+    Gateway["Gateway pod · one replica<br/>round_robin / least_queue / weighted"]
+  end
+  subgraph GPU["GPU worker · simulated devices"]
+    A["Backend pod A<br/>POST /inference · GET /stats"]
+    B["Backend pod B<br/>POST /inference · GET /stats"]
+  end
+  Client ==>|"POST /inference"| Forward
+  Forward ==> Gateway
+  API -.->|"discover pod IPs every 1s"| Gateway
+  Gateway ==>|"direct pod-IP request"| A
+  Gateway ==>|"direct pod-IP request"| B
+  A -.->|"load snapshot every 250ms"| Gateway
+  B -.->|"load snapshot every 250ms"| Gateway
+  classDef client fill:#eff6ff,stroke:#2563eb,color:#172554;
+  classDef gateway fill:#ecfdf5,stroke:#059669,color:#064e3b;
+  classDef backend fill:#fff7ed,stroke:#ea580c,color:#7c2d12;
+  class Client,Forward,API client;
+  class Gateway gateway;
+  class A,B backend;
 ```
 
-The operator expresses desired state and repairs drift. The scheduler selects an eligible node and accounts for requests. The kubelet owns device allocation and release. Keeping these responsibilities separate avoids an operator-side GPU counter that could race with other workloads.
+Thick arrows show inference traffic; dotted arrows supply discovery/load data. Forwarding the gateway Service resolves its pod. The gateway then contacts backend **pod IPs directly**, rather than sending inference through the backend Service's ClusterIP. It polls backend `/stats` and requires fresh, ready membership before selection.
+
+### Deployment and placement path
 
 ```mermaid
-flowchart TB
-  Host[Mac host] --> VM[Colima: 6 vCPUs, 8 GiB RAM, 40 GiB disk]
-  subgraph Cluster[Three Minikube nodes inside the VM: 2 vCPUs and 2 GiB each]
-    Control[Control-plane]
-    CPU[CPU worker: operator and ordinary workloads]
-    GPU[GPU worker: A100 label, NoSchedule taint]
-    GPU --> Plugin[Fake plugin]
-    GPU --> PodA[AI Pod A: fake-gpu-0]
-    GPU --> PodB[AI Pod B: fake-gpu-1]
-  end
-  VM --> Cluster
-  Third[Third one-GPU Pod] -. waits for a device .-> GPU
+flowchart LR
+  Helm["Helm charts"] --> CR["AIWorkload resource<br/>image, replicas, GPU request, simulation"]
+  CR --> Operator["Go operator"]
+  Operator --> Owned["Owned Deployment<br/>and backend Service"]
+  Owned --> Scheduler["Default Kubernetes scheduler<br/>requests + labels + taint toleration"]
+  Scheduler --> Kubelet["GPU worker kubelet"]
+  Plugin["Fake GPU device plugin<br/>2 devices by default"] -->|"advertise / allocate IDs"| Kubelet
+  Kubelet --> Pods["Mock backend pods<br/>FAKE_GPU_DEVICES injected"]
+  Owned -.-> Slices["Kubernetes EndpointSlice controller"]
+  Pods -.->|"readiness"| Slices
+  Helm --> GW["Separate gateway Deployment<br/>Service + namespace-scoped RBAC"]
 ```
 
-The node budgets are nested inside the VM, not added to its host memory budget. CPU numbers are fixed. A GPU product selector chooses eligible hardware; a resource request accounts for consumption; a taint keeps ordinary Pods off the GPU worker unless they explicitly tolerate it. Each has a different job.
+The operator manages workload desired state; Kubernetes places pods and kubelet allocates devices. The gateway selects among already-running backends. The operator does not route HTTP requests.
 
-## Why these choices
+If your Markdown viewer does not render Mermaid:
 
-| Choice | Reason and tradeoff |
-| --- | --- |
-| CRD + operator | A small declarative API owns Deployment/Service state and reports observed progress. Reconciliation is idempotent and preserves unrelated metadata. |
-| Default scheduler | Reuses Kubernetes placement/resource accounting. Excess demand remains Pending; replicas are never silently capped. |
-| Fake device plugin | Exercises registration, allocation and restart without GPU hardware. It proves device identity, not GPU performance. |
-| Zero-surge rollout | With both devices occupied, an old replica must release a device before its replacement can run. One-replica updates can interrupt service. |
-| OwnerReferences | Kubernetes garbage-collects children after CR deletion. No external resources require a custom finalizer. |
-| Named local profiles | Operations target this project explicitly. No global Docker prune or deletion of unrelated clusters. |
+```text
+Mac client → local port-forward → gateway pod → chosen backend pod
+                                      ↑               │
+                        ready EndpointSlices       GET /stats
+                                      └───────────────┘
+```
 
-## Install with Helm
+## 1. Prepare your Mac
 
-Use macOS with Homebrew and Command Line Tools. The tested host is ARM64 with 10 CPUs and 16 GiB RAM. Exact versions and portability limits are in [toolchain](docs/toolchain.md).
+Use Apple Silicon with **at least 6 logical CPUs, 16 GiB RAM and approximately 40 GiB available disk**. The validated host runs macOS 26.6 with 10 logical CPUs and 16 GiB RAM. The VM uses 6 vCPUs, 8 GiB RAM and a 40 GiB disk allocation. Colima provides the engine; Docker Desktop is unnecessary.
 
-Run these commands in order from the repository. This sequence assumes a new cluster or an existing Helm-managed platform. For an older kubectl-managed installation, follow the [migration instructions](docs/helm.md#upgrade-and-ownership); Helm deliberately refuses automatic adoption.
+```sh
+uname -m
+sw_vers -productVersion
+sysctl -n hw.ncpu
+sysctl -n hw.memsize
+df -h .
+```
+
+Expected architecture: `arm64`; minimum RAM in bytes: `17179869184`. Install Apple's Command Line Tools if missing:
+
+```sh
+if ! xcode-select -p >/dev/null 2>&1; then
+  xcode-select --install
+fi
+```
+
+Complete the macOS installer before continuing. Then check:
+
+```sh
+xcode-select -p
+git --version
+make --version
+```
+
+If Homebrew is missing, use its [official installation instructions](https://docs.brew.sh/Installation):
+
+```sh
+if ! command -v brew >/dev/null 2>&1; then
+  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+fi
+eval "$(/opt/homebrew/bin/brew shellenv)"
+brew --version
+```
+
+The shellenv path above is the default Apple Silicon prefix. For macOS's default zsh, persist it without duplicating the same line:
+
+```sh
+grep -Fq 'eval "$(/opt/homebrew/bin/brew shellenv)"' "$HOME/.zprofile" 2>/dev/null || \
+  printf '\n%s\n' 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> "$HOME/.zprofile"
+```
+
+Open a new Terminal and confirm `brew --version` works. If you use a different shell, follow the installer's instructions for that shell's startup file.
+
+## 2. Install project tools
+
+**Terminal 1**, from this workspace's project directory:
 
 ```sh
 cd /Users/dhirajsriharsha/Preparation/GPUAwareInferenceScheduler
-make tools doctor
+make tools
+make doctor
+```
+
+`make tools` installs missing commands and configures Buildx when needed; it preserves existing tools rather than running a bulk upgrade. `make doctor` prints versions and ends with `PASS`; this checks clients, not a running engine/cluster. Initial downloads require network access.
+
+| Tool | Purpose / recorded working version |
+| --- | --- |
+| Go | Compile six programs; module minimum 1.26, tested 1.27.1 |
+| Colima + Docker CLI/Buildx | VM/image builds; tested Colima 0.10.3 / Docker CLI 29.8.0 |
+| Minikube + kubectl | Three-node cluster; tested Minikube 1.39.0 / client/server Kubernetes 1.37.0 |
+| Helm | Three charts; tested 4.3.0 |
+| Git, Make, jq, ripgrep, Python 3, Kubebuilder | Build, generation, scripts and diagnostics |
+
+Homebrew versions can differ: see [toolchain](docs/toolchain.md) for pins versus observed tools. The retained Go module name `github.com/Dhiraj1729/GpuNodeSelector` is not a deployment/clone URL for this copy. Bring source files to another Mac without another machine's ignored `work/`, VM profiles or ownership records.
+
+## 3. Build the Go programs
+
+```sh
+make build
+ls -lh bin/manager bin/fake-device-plugin bin/mock-inference \
+  bin/inference-gateway bin/inference-load bin/inference-bench
+```
+
+| Host binary | Role |
+| --- | --- |
+| `bin/manager` | AIWorkload controller/operator |
+| `bin/fake-device-plugin` | Advertises fake GPU devices to kubelet |
+| `bin/mock-inference` | Bounded CPU-only inference and `/stats` |
+| `bin/inference-gateway` | Discovery, load polling and per-pod routing |
+| `bin/inference-load` | Traffic, request CSV and summary JSON |
+| `bin/inference-bench` | Repeated local policy comparisons |
+
+`make build` uses `go build` with `CGO_ENABLED=0` by default. These are **Mac binaries**. Step 5 compiles separate **Linux binaries** inside Docker. In this walkthrough only load/benchmark clients run directly on the Mac; operator/plugin/backend/gateway run in Kubernetes. Do not also start a local operator alongside the deployed one.
+
+## 4. Start Kubernetes
+
+```sh
+export KUBE_CONTEXT=gpu-aware-inference-scheduler
+export DOCKER_CONTEXT=colima-gpu-aware-inference-scheduler
+
 make cluster-up
 make cluster-configure
-make docker-build minikube-load
+
+kubectl --context gpu-aware-inference-scheduler get nodes -o wide
+kubectl --context gpu-aware-inference-scheduler get nodes \
+  -L ai.dhiraj.io/cpu-node,ai.dhiraj.io/gpu-node,ai.dhiraj.io/gpu-product
+docker --context colima-gpu-aware-inference-scheduler info --format '{{.ServerVersion}}'
+```
+
+Expected: **three Ready nodes**, one CPU worker label, and one GPU worker labeled `A100` with a GPU taint. The guarded scripts target only the named project profiles and record ownership under `work/inference-scheduler/environment/`.
+
+```text
+Mac host: at least 16 GiB RAM
+└── Colima VM: 6 vCPUs / 8 GiB RAM / 40 GiB disk
+    └── Minikube: Kubernetes v1.37.0, containerd
+        ├── Control-plane: 2 vCPUs / 2 GiB
+        ├── CPU worker:    2 vCPUs / 2 GiB — gateway; operator may run here
+        └── GPU worker:    2 vCPUs / 2 GiB — fake plugin and backends
+```
+
+Node budgets are nested inside the VM budget. The operator is not pinned to a particular node; gateway/backend placement rules are explicit. A same-named profile without a matching creation record is refused, not adopted.
+
+## 5. Build and load images
+
+With the project engine/cluster running:
+
+```sh
+make docker-build
+make minikube-load
+
+docker --context colima-gpu-aware-inference-scheduler image ls \
+  --filter reference='gpu-aware-inference-scheduler/*:dev'
+```
+
+`deploy/docker/Dockerfile` uses `golang:1.27.1`, cross-compiles CGO-disabled Linux executables for the node architecture, and copies each into a scratch runtime image. On the validated Mac the target is `linux/arm64`.
+
+| Image | Dockerfile target |
+| --- | --- |
+| `gpu-aware-inference-scheduler/operator:dev` | `operator` |
+| `gpu-aware-inference-scheduler/fake-device-plugin:dev` | `fake-device-plugin` |
+| `gpu-aware-inference-scheduler/mock-inference:dev` | `mock-inference` |
+| `gpu-aware-inference-scheduler/inference-gateway:dev` | `inference-gateway` |
+
+Operator/mock/gateway run as UID 65532. The restricted device plugin uses UID 0 to access kubelet's socket directory. **Build and load are separate:** Colima Docker and every Minikube node's containerd have separate image stores. `minikube-load` imports all four images into every node and verifies configuration digests. An image in Docker alone is insufficient. No registry push is needed.
+
+## 6. Deploy the applications
+
+```sh
 make helm-test
 make helm-install
 make helm-aiworkloads
@@ -72,232 +229,317 @@ make helm-verify
 make helm-gateway
 make helm-gateway-status
 make helm-status
+
+kubectl --context gpu-aware-inference-scheduler -n ai-workloads \
+  get aiworkloads,deployments,pods,services -o wide
 ```
 
-`tools` installs missing prerequisites without unrelated upgrades. Image build and load are separate because Colima Docker and each Minikube node's containerd have different stores. `helm-install` installs the CRD, operator and plugin in `ai-system`. `helm-aiworkloads` installs the mock Llama AIWorkload in `ai-workloads`; the operator creates its inference Deployment and Service. `helm-inference` is an alias for this workload installation, not a separate server. Run only one manager; do not also run `make run`.
+Expected: two ready `mock-llama` backends on the GPU worker and one ready `gateway-inference` pod on the CPU worker. Old terminal pod history may remain after restarts; the verifier checks current replicas.
 
-`make demo` is the full acceptance walkthrough: two allocated Pods, excess demand, scale-down/reuse, HTTP responses, saturated image update, isolation, drift, stable reapply, zero replicas, failed requests, collisions and deletion. It uses temporary namespaces and cleans them, leaving the platform available. It requires both devices to be free initially. `make demo-smoke` runs only the shorter integration subset. Evidence is saved under ignored `work/`.
+| Chart | Release | Namespace | Ownership |
+| --- | --- | --- | --- |
+| `charts/gpu-node-selector` | `gpu-aware-inference-scheduler` | `ai-system` | CRD, operator, plugin and their RBAC |
+| `charts/aiworkloads` | `mock-llama` | `ai-workloads` | AIWorkload; operator owns its backend Deployment/Service |
+| `charts/inference-gateway` | `inference` | `ai-workloads` | Gateway Deployment, Service, ServiceAccount, Role, RoleBinding |
 
-Inspect the persistent Helm sample and send a request:
+The workload chart creates desired state; **`make helm-verify`** checks operator convergence, placement and HTTP inference. Gateway installation waits for ready endpoints/fresh stats. It must share the backend Service's namespace. Defaults are `round_robin`, backend Service `mock-llama`, one gateway replica, and two one-device backends.
+
+## 7. Send inference requests
+
+In **Terminal 1**, run this and leave it running:
 
 ```sh
-make helm-status
-kubectl --context gpu-aware-inference-scheduler -n ai-workloads get aiworkloads,pods -o wide
-kubectl --context gpu-aware-inference-scheduler -n ai-workloads port-forward service/mock-llama 8080:8080
-# In another terminal:
-curl http://localhost:8080/device
-curl -H 'Content-Type: application/json' -d '{"prompt":"hello"}' http://localhost:8080/inference
+kubectl --context gpu-aware-inference-scheduler -n ai-workloads \
+  port-forward service/gateway-inference 18081:8080
 ```
 
-Stop port-forward with Ctrl-C. Before automated demos, remove the persistent sample with `make helm-aiworkloads-remove`; this waits for operator-created children to disappear. Then run `make demo`. Helm owns the AIWorkload; the operator owns its Deployment and Service. Never install both a manually managed and Helm-managed copy of the platform. See [Helm deployment](docs/helm.md) for values, capacity scenarios, upgrades, migration and removal.
+Expected: `Forwarding from 127.0.0.1:18081 -> 8080`.
 
-At three replicas, two run and one waits. Scheduler messages on this topology combine GPU shortage with selector mismatch on the other nodes, so `Pending / MultipleSchedulingConstraints` is correct. Only capacity-only evidence produces `CapacityBlocked / InsufficientGPU`. Status always needs a matching observed generation; an old Ready condition is not proof that a new spec has converged.
+Open **Terminal 2**:
 
-The fake GPU count is configurable with `plugin.devices` in the platform chart (default **2**, supported range **1–256**). See [configuring fake GPU capacity](docs/helm.md#configuring-fake-gpu-capacity) for overrides and safe updates. Automated capacity/recovery scenarios below assume the default two devices.
+```sh
+cd /Users/dhirajsriharsha/Preparation/GPUAwareInferenceScheduler
+curl -i http://127.0.0.1:18081/healthz
+curl -i http://127.0.0.1:18081/readyz
+curl -i http://127.0.0.1:18081/inference \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"hello from my Mac"}'
+```
 
-## Helm command reference
+Expected: HTTP 200, `X-Routing-Policy: round_robin`, `X-Inference-Backend` with the actual pod identity, and JSON shaped like:
 
-| Command | What it does |
+```json
+{"devices":"fake-gpu-0","response":"mock: hello from my Mac"}
+```
+
+Device ID, pod and JSON field order may differ. Inspect repeated routing:
+
+```sh
+for i in {1..8}; do
+  curl -sS --max-time 15 -D - -o /dev/null \
+    http://127.0.0.1:18081/inference \
+    -H 'Content-Type: application/json' -d '{"prompt":"routing check"}'
+done
+```
+
+With both backends eligible, round robin alternates identities. Every policy first excludes unready, stale, full or undersized backends.
+
+**Optional backend stats:** in **Terminal 3**, leave this running:
+
+```sh
+kubectl --context gpu-aware-inference-scheduler -n ai-workloads \
+  port-forward service/mock-llama 18080:8080
+```
+
+Then in Terminal 2:
+
+```sh
+curl -sS http://127.0.0.1:18080/device
+curl -sS http://127.0.0.1:18080/stats | jq .
+```
+
+This inspects the **one backend chosen by that forward**, not the entire pool. `/stats` belongs to backends, not the gateway; it reports active/queued work, capacity and simulated service settings, not physical GPU utilization. Stop Terminal 3's forward with Ctrl+C afterward.
+
+## 8. Change routing policy
+
+In **Terminal 2**:
+
+```sh
+helm --kube-context gpu-aware-inference-scheduler upgrade inference \
+  charts/inference-gateway -n ai-workloads --reuse-values \
+  --set routing.policy=least_queue --wait --timeout 180s
+```
+
+The single-replica **Recreate** rollout briefly interrupts service. In **Terminal 1**, stop the old forward with Ctrl+C if necessary, then restart:
+
+```sh
+kubectl --context gpu-aware-inference-scheduler -n ai-workloads \
+  port-forward service/gateway-inference 18081:8080
+```
+
+Repeat the inference curl in Terminal 2; verify `X-Routing-Policy: least_queue`. Then switch to weighted:
+
+```sh
+helm --kube-context gpu-aware-inference-scheduler upgrade inference \
+  charts/inference-gateway -n ai-workloads --reuse-values \
+  --set routing.policy=weighted --wait --timeout 180s
+```
+
+Restart Terminal 1's forwarding again and verify `X-Routing-Policy: weighted`.
+
+| Policy | Selection among eligible backends |
 | --- | --- |
-| `make helm-lint` | Lints both charts and checks that the packaged CRD matches its generated source; no cluster needed. |
-| `make helm-test` | Runs lint plus rendering, configuration validation and manifest contract tests; no cluster needed. |
-| `make helm-install` | Installs or upgrades the CRD/platform release in `ai-system`; waits for operator and plugin rollouts. Existing CRDs require explicit schema upgrades. |
-| `make helm-aiworkloads` | Installs or upgrades the default `mock-llama` AIWorkload release in `ai-workloads`. |
-| `make helm-inference` | Alias for `helm-aiworkloads`; do not install it as a separate server. |
-| `make helm-verify` | Checks current-generation readiness, GPU placement and HTTP inference for the default workload release. |
-| `make helm-status` | Shows the platform/default Helm releases and workload resources. |
-| `make helm-aiworkloads-remove` | Removes the default workload release and waits for its operator-owned children to disappear. |
-| `make helm-uninstall` | Removes the platform; refuses while AIWorkloads or GPU-consuming Pods remain. |
-| `make helm-sync` | Refreshes the chart CRD after API changes; does not apply a live CRD upgrade. See the [CRD upgrade procedure](docs/helm.md#upgrade-and-ownership). |
+| `round_robin` | Rotate through a stable ordered set |
+| `least_queue` | Lowest active + queued + locally reserved request count |
+| `weighted` | Probabilistic capacity/service-time/outstanding-work weighting |
 
-To change workload settings, put them in a values file and apply it:
+Restore the default with the same Helm upgrade and `--set routing.policy=round_robin`, then restart forwarding. `--reuse-values` preserves overrides. Make-driven upgrades instead need the same `HELM_VALUES` file supplied each time. Only one gateway instance/release per backend pool is supported.
+
+## 9. Generate load and compare policies
+
+### Against the deployed gateway
+
+With Terminal 1 forwarding the **weighted** gateway, in Terminal 2:
 
 ```sh
-make helm-aiworkloads HELM_VALUES=/absolute/path/workload-values.yaml
+make load-build
+mkdir -p work/readme-demo
+helm --kube-context gpu-aware-inference-scheduler get values mock-llama \
+  -n ai-workloads --all -o yaml > work/readme-demo/backend-settings.yaml
+
+bin/inference-load \
+  -url http://127.0.0.1:18081/inference \
+  -policy weighted -environment kubernetes -scenario readme-demo \
+  -requests 60 -concurrency 2 -rate 6 \
+  -warmup 4 -warmup-pause 1s -timeout 15s \
+  -seed 42 -prompt-bytes 256,1024,4096 \
+  -backend-config work/readme-demo/backend-settings.yaml
+```
+
+The JSON output contains an absolute `output_dir`, newly timestamped each run. That directory contains `requests.csv`, `warmup.csv` and `summary.json`. Expected normal result: 60 measured attempts, 60 successes, `valid_for_comparison=true`. Read successful requests/sec, error fraction, all-attempt/success-only p50/p95 and backend counts. `-policy` verifies headers; it does not configure the gateway.
+
+This modest rate is a smoke test. Larger loads can produce 429/503s because queues/admission are bounded. Failed/time-out/canceled attempts remain in CSV. [Load-client details](docs/inference-load.md).
+
+### Repeated local comparison
+
+No project cluster or forwarding is needed:
+
+```sh
+make benchmark-local
+```
+
+It creates temporary loopback gateway/backends and runs **36 experiments**: four scenarios × three policies × three repetitions. Allow a few minutes. It prints a `comparison.md` path under `work/inference-scheduler/bench/`, alongside raw CSV/configuration/events/JSON. These CPU-only local measurements are separate from Kubernetes acceptance. [Benchmark details](docs/inference-bench.md).
+
+## 10. Stop and resume
+
+Stop all port-forwards with Ctrl+C, then:
+
+```sh
+make cluster-down
+colima list
+```
+
+This releases the owned VM's runtime CPU/RAM while preserving workloads, images, profiles and disk. Resume later:
+
+```sh
+cd /Users/dhirajsriharsha/Preparation/GPUAwareInferenceScheduler
+make cluster-up
+make cluster-configure
 make helm-verify
+make helm-gateway-status
 ```
 
-Helm release installation can succeed while an operator-created Pod remains Pending. Use `helm-verify` for the default workload and inspect custom workloads explicitly. The default status/removal wrappers do not manage additional Helm releases.
+Wait for ready resources, restart step 7's forwarding, and send requests. Dependencies/images need not be rebuilt just because the VM stopped. Match the load client's policy flag to the currently deployed policy.
 
-## Add an additional AIWorkload
+## Rebuild changes
 
-After installing the platform and default workload above, run:
+For host development:
 
 ```sh
-helm --kube-context gpu-aware-inference-scheduler upgrade --install mock-llama-extra \
-  charts/aiworkloads \
-  --namespace ai-workloads \
-  --set name=mock-llama-extra \
-  --set replicas=1
-
-helm --kube-context gpu-aware-inference-scheduler list --namespace ai-workloads
-kubectl --context gpu-aware-inference-scheduler -n ai-workloads get aiworkloads,pods -o wide
-kubectl --context gpu-aware-inference-scheduler -n ai-workloads describe aiworkload mock-llama-extra
+make fmt-check vet test build
+make load-test
+make gateway-failure-test
 ```
 
-Use a unique release name and `name` value for each additional workload. With the default two GPUs already occupied by `mock-llama`, the extra replica should remain Pending. Inspect its actual Pod name from the output above:
+After container-code changes, use a new tag so the pod template changes. With the cluster running:
 
 ```sh
-EXTRA_POD=$(kubectl --context gpu-aware-inference-scheduler -n ai-workloads get pods -o json | \
-  jq -r '.items[] | select(.metadata.annotations["ai.dhiraj.io/workload-name"]=="mock-llama-extra") | .metadata.name')
-kubectl --context gpu-aware-inference-scheduler -n ai-workloads describe pod "$EXTRA_POD"
-```
+IMAGE_TAG=demo-v2 make docker-build minikube-load
 
-Look for `PodScheduled: False`, no assigned node, and a `FailedScheduling` event mentioning insufficient GPU capacity. The [recorded test result](#test-result-gpu-capacity-exhaustion-across-helm-workloads) below shows this outcome.
+helm --kube-context gpu-aware-inference-scheduler upgrade gpu-aware-inference-scheduler \
+  charts/gpu-node-selector -n ai-system --reuse-values \
+  --set operator.image=gpu-aware-inference-scheduler/operator:demo-v2 \
+  --set plugin.image=gpu-aware-inference-scheduler/fake-device-plugin:demo-v2 \
+  --wait --timeout 180s
 
-To demonstrate scheduling after a device is freed, reduce the default workload to one replica:
-
-```sh
 helm --kube-context gpu-aware-inference-scheduler upgrade mock-llama \
-  charts/aiworkloads --namespace ai-workloads --set replicas=1
-kubectl --context gpu-aware-inference-scheduler -n ai-workloads \
-  wait --for=condition=Ready pod/"$EXTRA_POD" --timeout=180s
+  charts/aiworkloads -n ai-workloads --reuse-values \
+  --set image=gpu-aware-inference-scheduler/mock-inference:demo-v2 \
+  --wait --timeout 180s
+make helm-verify
+
+helm --kube-context gpu-aware-inference-scheduler upgrade inference \
+  charts/inference-gateway -n ai-workloads --reuse-values \
+  --set image=gpu-aware-inference-scheduler/inference-gateway:demo-v2 \
+  --wait --timeout 180s
 ```
 
-After removing the extra release using the cleanup steps below, run `make helm-aiworkloads` and `make helm-verify` to restore the default two-replica sample (assuming unchanged chart defaults).
+Restart forwarding afterward. Make installation wrappers follow `:dev`; keep explicit Helm commands when using custom tags. Rebuilding/reloading `:dev` alone does not guarantee an existing pod restarts. The gateway also supports an `imageID` rollout annotation; see [packaging](docs/inference-gateway.md#image-and-helm-packaging).
 
-## Change the fake GPU count
-
-Remove GPU workloads first, using the workload cleanup steps below; keep the platform installed. Create an override file:
+For API/schema changes:
 
 ```sh
-mkdir -p work
-cat > work/platform-values.yaml <<'EOF'
-plugin:
-  devices: 4
-EOF
-make helm-install HELM_VALUES=work/platform-values.yaml
-kubectl --context gpu-aware-inference-scheduler get nodes \
-  -l ai.dhiraj.io/gpu-node=true \
-  -o custom-columns='NAME:.metadata.name,CAPACITY:.status.capacity.ai\.dhiraj\.io/gpu,ALLOCATABLE:.status.allocatable.ai\.dhiraj\.io/gpu'
+make generate manifests helm-sync helm-test
 ```
 
-Wait for capacity and allocatable to show `4`, then reinstall your workloads. Capacity is shared across namespaces. Keep passing the platform override on later platform upgrades; do not pass this file to the workload chart. Before automated capacity/recovery tests, remove workloads again, restore the chart default to `2` if you edited it, and run `make helm-install` without the override. Confirm capacity is two before proceeding.
+Review/apply CRD changes through the [upgrade guidance](docs/helm.md#upgrade-and-ownership); Helm does not automatically upgrade an existing CRD. Keep workload names stable across ordinary upgrades.
 
-## Uninstall Helm workloads and platform
-
-Keep the cluster running during Helm cleanup. Stop any port-forward with Ctrl-C. Remove application releases before removing the operator or plugin.
-
-1. Remove the extra release (if installed):
-
-   ```sh
-   helm --kube-context gpu-aware-inference-scheduler uninstall mock-llama-extra \
-     --namespace ai-workloads --ignore-not-found --wait --timeout 180s
-   kubectl --context gpu-aware-inference-scheduler -n ai-workloads get aiworkloads,deployments,services,pods
-   ```
-
-   Wait for the extra workload's children, including its Pod, to disappear. Helm's release removal alone does not prove child garbage collection is complete. Repeat for any other additional releases, using their names and namespaces.
-
-2. Remove the default workload and check for remaining consumers:
-
-   ```sh
-   make helm-aiworkloads-remove
-   kubectl --context gpu-aware-inference-scheduler get aiworkloads -A
-   kubectl --context gpu-aware-inference-scheduler -n ai-workloads get deployments,services,pods
-   ```
-
-   The Make target waits for the default workload's children. Check other namespaces too if you deployed workloads there. Stop here if you intend to run automated tests or deploy new workloads on the existing platform.
-
-3. Remove the platform when no workloads remain:
-
-   ```sh
-   make helm-uninstall
-   helm --kube-context gpu-aware-inference-scheduler list --namespace ai-system
-   kubectl --context gpu-aware-inference-scheduler -n ai-system get deployments,daemonsets,pods
-   ```
-
-   The platform uninstall preserves the CRD and namespaces. It does not stop Colima or release its runtime CPU/RAM. Do not delete the CRD to remove an individual workload: deleting it removes every AIWorkload.
-
-4. Choose `make cluster-down` to preserve the cluster on disk, or `make cluster-destroy CONFIRM=gpu-aware-inference-scheduler` to permanently delete it. See [cluster cleanup](#stop-or-completely-remove-the-cluster) below. Full cluster destruction also removes Helm releases; individual Helm uninstalls are not required if you are intentionally deleting the entire cluster.
-
-## Verify and recover
-
-First follow steps 1–2 of [Helm cleanup](#uninstall-helm-workloads-and-platform), including every additional release. Keep the platform installed and its GPU count at two. Then run:
+Optional gateway packaging without a daemon/cluster:
 
 ```sh
-make helm-aiworkloads-remove  # Safe to repeat; default release only
-make verify
-make e2e-recovery
-make lifecycle-check
+make gateway-image gateway-chart
 ```
 
-`verify` runs Helm lint/render tests, format checks, vet, unit tests, builds, generated-file reproducibility, envtest, race checks, shell guard tests, image/security/RBAC audit and real-cluster E2E. Missing prerequisites fail explicitly. `e2e-recovery` additionally restarts the operator, plugin and only the validated GPU-worker kubelet; it verifies fresh allocation and reuse. `lifecycle-check` stops/restarts the project VM and checks object identities and stored data survive; it requires no existing AIWorkloads. Run these commands sequentially. On the tested Mac, the existing linker mismatch requires `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk make verify`. Use a working SDK appropriate to your host, rather than assuming that path exists everywhere.
+This rebuilds archive/metadata paths under `work/inference-scheduler/day-09/images/` and the chart package under `work/inference-scheduler/day-09/charts/`. Archive creation and import/runtime execution are separate. Step 5 is the main image deployment path. [Archive details](docs/inference-gateway.md#image-and-helm-packaging).
 
-### Test result: GPU capacity exhaustion across Helm workloads
+## Verification
 
-In a user-run cluster test, the Helm-managed `mock-llama` workload occupied both fake GPUs with two one-GPU replicas. A second Helm release, `mock-llama-extra`, requested one additional GPU:
+| Command | Scope |
+| --- | --- |
+| `make verify-local` | Format/vet, Go tests, six builds, generated files, three-chart Helm checks, shell/image/local integration guards, temporary API-server tests and race checks; no project cluster |
+| `make helm-test` | Three-chart lint/render/schema checks |
+| `make gateway-failure-test` | Local all-policy failure acceptance |
+| `make load-test` / `make bench-test` | Client/benchmark and loopback checks |
+| `make gateway-integration` | Real Kubernetes routing/failure acceptance with temporary fixtures/restoration |
+
+On this Mac the full race suite needs an installed SDK workaround:
 
 ```sh
-helm --kube-context gpu-aware-inference-scheduler upgrade --install mock-llama-extra \
-  charts/aiworkloads --namespace ai-workloads \
-  --set name=mock-llama-extra --set replicas=1
-
-kubectl --context gpu-aware-inference-scheduler -n ai-workloads get pods,deployments
-kubectl --context gpu-aware-inference-scheduler -n ai-workloads \
-  describe pod mock-llama-extra-84c858f57c-j82qz
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk make verify-local
 ```
 
-Recorded output, excerpted from the test (Pod names will differ on another run):
+That path is host-specific. Elsewhere start with `make verify-local`; if linking fails inspect `xcrun --show-sdk-path` and available SDKs. Use the 15.4 command only if that directory exists. Ordinary CGO-disabled builds/tests do not need this workaround. [Toolchain notes](docs/toolchain.md).
 
-```text
-NAME                                   READY   STATUS
-pod/mock-llama-7fc796857f-89f4k          1/1     Running
-pod/mock-llama-7fc796857f-mxgps          1/1     Running
-pod/mock-llama-extra-84c858f57c-j82qz    0/1     Pending
+For live acceptance, first deploy the main platform and stop forwarding, then:
 
-NAME                               READY   UP-TO-DATE   AVAILABLE
-deployment.apps/mock-llama          2/2     2            2
-deployment.apps/mock-llama-extra    0/1     1            0
+```sh
+IMAGE_TAG=day13 make docker-build minikube-load
+make gateway-integration
 ```
 
-The extra Pod had no assigned node and requested exactly one GPU:
+The harness uses a separate namespace, temporarily adds fake capacity, tests real rollouts/discovery/churn/overload/timeouts/SIGTERM, then removes fixtures and restores platform settings. It leaves VM power state to you; use `make cluster-down` afterward. [Live workflow/limits](docs/gateway-integration.md).
 
-```text
-Node:          <none>
-Status:        Pending
-Limits:        ai.dhiraj.io/gpu: 1
-Requests:      ai.dhiraj.io/gpu: 1
-               cpu: 100m
-               memory: 128Mi
-PodScheduled:  False
-Node-Selectors: ai.dhiraj.io/gpu-node=true
-                ai.dhiraj.io/gpu-product=A100
-Tolerations:    ai.dhiraj.io/gpu=true:NoSchedule
+Inherited `make demo`, `make verify`, `make e2e-recovery` and `make lifecycle-check` are placement/lifecycle suites needing a free default two-device platform and removal of persistent AIWorkloads first. Follow [placement exercises](docs/placement-examples.md) and [E2E instructions](tests/e2e/README.md); do not run them blindly alongside occupied sample GPUs.
+
+## Uninstall or permanently delete
+
+Keep the cluster running during Helm cleanup. Stop forwarding and remove applications before the platform:
+
+```sh
+make helm-gateway-remove
+make helm-aiworkloads-remove
+kubectl --context gpu-aware-inference-scheduler get aiworkloads -A
+make helm-uninstall
+make cluster-down
 ```
 
-The scheduler reported:
+Explicitly uninstall any extra AIWorkload releases and wait for their pods to disappear before `helm-uninstall`. The platform wrapper refuses while consumers remain. Helm removal retains the CRD/namespaces; stopping retains data.
 
-```text
-Warning  FailedScheduling  default-scheduler
-0/3 nodes are available: 1 Insufficient ai.dhiraj.io/gpu,
-2 node(s) didn't match Pod's node affinity/selector.
-preemption: 0/3 nodes are available:
-1 No preemption victims found for incoming pod,
-2 Preemption is not helpful for scheduling.
+**Optional permanent destruction** of this project's cluster/VM disk/contexts:
+
+```sh
+make cluster-destroy CONFIRM=gpu-aware-inference-scheduler
 ```
 
-**Result: the capacity-exhaustion test passed.** The existing two replicas stayed Running, while the extra replica remained Pending. The GPU worker had no free requested device, and the other two nodes did not match the GPU selectors. The operator created the requested Deployment and Service without reducing replicas; the default Kubernetes scheduler enforced capacity and placement constraints. This demonstrates scheduling with simulated devices, not real GPU computation. Scheduling and device reuse after freeing capacity are separate checks, not shown in this capture.
+This is a separate destructive choice, not routine shutdown. Source, tools, shared caches and `work/` evidence remain. Recreate with the deployment steps. No global Docker prune is used.
 
-Follow the [ordered Helm cleanup steps](#uninstall-helm-workloads-and-platform) to remove the extra and default workload releases before running isolated acceptance tests.
+## Troubleshooting
 
-## Stop or completely remove the cluster
+Start with read-only diagnostics:
 
-| Command | CPU and RAM | Disk and cluster data |
-| --- | --- | --- |
-| `make cluster-down` | Stops project nodes and the VM; releases runtime CPU/RAM use | Preserves profiles, images and Kubernetes data for restart |
-| `make cluster-up` | Starts the existing VM/nodes | Reuses preserved state; follow with `make helm-install` and `make helm-verify` if a Helm workload is installed |
-| `make cluster-destroy CONFIRM=gpu-aware-inference-scheduler` | Removes the VM; no project VM CPU/RAM use remains | Deletes this Minikube cluster, Colima VM **and runtime data disk**, images/volumes inside it and project contexts |
+```sh
+make doctor
+colima list
+kubectl --context gpu-aware-inference-scheduler get nodes -o wide
+kubectl --context gpu-aware-inference-scheduler -n ai-workloads get aiworkloads,pods,services -o wide
+kubectl --context gpu-aware-inference-scheduler -n ai-workloads get endpointslices
+kubectl --context gpu-aware-inference-scheduler -n ai-workloads get events --sort-by=.metadata.creationTimestamp
+kubectl --context gpu-aware-inference-scheduler -n ai-workloads logs deployment/gateway-inference --tail=100
+kubectl --context gpu-aware-inference-scheduler -n ai-system logs deployment/aiworkload-operator --tail=100
+```
 
-CPU cores are not permanently reserved after shutdown. Destroy is irreversible for cluster data, is safe to repeat, and checks ownership before deletion. It retains source, planning documents, `work/` evidence, `bin/`, installed host tools and shared download caches. These retained files do not keep a VM running. It never runs global prune, deletes all profiles, or edits ProjectMsgQueue. Recreate after destruction using the full build/run sequence above.
+| Symptom | First action |
+| --- | --- |
+| Missing tool / `brew` unavailable | Finish steps 1–2; verify shell PATH and `make doctor`. |
+| Docker socket/context absent | `make cluster-up`; use the project context, not another engine. |
+| Ownership/context refused | Check path, marker and profile identity; do not fabricate ownership. [Lifecycle guide](docs/local-cluster.md). |
+| `ImagePullBackOff` / stale code | Check names/tags; build **and** load; use changed tags for updates. |
+| Backend Pending | Describe its actual pod. Two devices permit two one-device replicas; selectors, taints and CPU/memory also constrain placement. |
+| Gateway not Ready / 503 | Inspect backend `/stats`, ready EndpointSlices, Service name/namespace and gateway logs. Full/stale backends also produce 503. |
+| 429 | Gateway admission or backend queue full; lower offered load and inspect stats. |
+| 504 / client timeout | Inspect processing/queue delay and deadlines. Dispatched POSTs are not automatically retried. |
+| Forward disconnects after upgrade | Restart forwarding; it remains tied to the old pod. |
+| Load client rejects policy | Match `-policy` to the current gateway response header/configuration. |
+| Historical Unknown/Failed pods | Check phase/conditions; current verification excludes terminal history. |
+| Port 18081 occupied | Stop the previous forward or choose another local port and change request URLs. |
+| SDK/race linker error | Use a working installed SDK; do not assume the example SDK path exists. |
 
-## Documentation
+[Detailed troubleshooting](docs/troubleshooting.md) includes step-by-step diagnostics and cleanup recovery.
 
-- [Architecture](docs/architecture.md), [API](docs/api.md), [reconciliation](docs/reconciliation.md), [status](docs/status-and-failures.md), [device plugin](docs/fake-device-plugin.md).
-- [Local lifecycle](docs/local-cluster.md), [demo details](docs/demo.md), [E2E coverage](tests/e2e/README.md), [troubleshooting](docs/troubleshooting.md).
-- [Helm deployment](docs/helm.md), [design decisions](docs/adr/0001-default-scheduler.md), [rollout/ownership decision](docs/adr/0004-owned-fields-and-rollouts.md).
+## Results, limits and handoff
 
-Native ARM64 execution is tested. AMD64 images were cross-built; AMD64 runtime is not claimed. There is no real GPU compute, autoscaling, telemetry, custom scheduler or production high-availability configuration. Future extensions could add real-device integration and availability engineering after measuring their requirements.
+- [Local comparisons](docs/inference-scheduler/day-12.md): 36 runs / 8,640 measured requests. Weighted reached 72.55 successful requests/s versus round robin's 59.39 in the unequal fixture; balanced/overload results were nearly equal. This is scenario-specific CPU-only evidence.
+- [Live acceptance](docs/inference-scheduler/day-13.md): 108/108 normal measured requests succeeded. Real rollouts, RBAC expiry/recovery, replacement identity, bounded rejection/deadlines and active-request SIGTERM drain passed. A disappearing-pod request returned a bounded 504; zero-error failover is not claimed.
+- [Final handoff](docs/inference-scheduler/final-handoff.md): completed acceptance matrix, evidence, limitations and follow-up work.
 
-## Implementation history
+One gateway per backend Service/model pool is supported. Independent replicas/releases for the same pool are unsupported. There is no real GPU telemetry/VRAM model, model serving, autoscaling, custom scheduler, production HA or validated node/network-partition behavior. The live heterogeneous-pool fixture labels test pods explicitly; automatic arbitrary multi-AIWorkload pool management is not implemented.
 
-The [original requirements](docs/planning/original-project-prompt.txt) and [ten-day plan](docs/planning/implementation-plan.md) are preserved. For future work, read [persistent context](docs/planning/project-context.md) and the latest handoff before changing code.
+| More detail | Document |
+| --- | --- |
+| Architecture | [Responsibilities and flow](docs/architecture.md) |
+| API/backend/status | [API](docs/api.md), [mock](docs/mock-inference.md), [routing contract](docs/inference-scheduler/design.md) |
+| Helm/CRD/capacity | [Helm](docs/helm.md), [placement exercises](docs/placement-examples.md) |
+| Traffic/results | [Gateway](docs/inference-gateway.md), [load](docs/inference-load.md), [benchmark](docs/inference-bench.md), [live](docs/gateway-integration.md) |
+| Implementation history | [Plan](docs/inference-scheduler/implementation-plan.md), [progress](docs/inference-scheduler/progress.md), [changed files](docs/inference-scheduler/changed-files.md) |
+
+Current raw evidence is under ignored `work/inference-scheduler/`. Copied `docs/planning/` and `work/day-*` describe the original placement project and do not replace current validation. Fresh source checkouts may omit ignored logs/CSV; milestone documents retain the measured summaries.

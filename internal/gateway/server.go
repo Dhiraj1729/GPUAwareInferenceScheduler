@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -211,6 +212,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		return err
 	case <-ctx.Done():
 		s.stopping.Store(true)
+		log.Print("gateway shutdown: admission stopped; draining active requests")
 		drainCtx, cancel := context.WithTimeout(context.Background(), s.cfg.RequestTimeout+2*time.Second)
 		defer cancel()
 		if err := server.Shutdown(drainCtx); err != nil {
@@ -218,6 +220,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 			<-done
 			return fmt.Errorf("gateway shutdown: %w", err)
 		}
+		log.Print("gateway shutdown: active requests drained")
 		err := <-done
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil

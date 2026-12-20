@@ -1,5 +1,7 @@
 # Helm deployment
 
+The [README](../README.md) is the complete Mac build/deploy/request walkthrough. This page expands platform/workload ownership, capacity and CRD upgrades. There are three charts: platform, AIWorkload and the separate [gateway chart](inference-gateway.md#image-and-helm-packaging). Remove the gateway release before its workload/platform during application teardown; `make helm-gateway-remove` targets the default gateway release.
+
 Three charts separate platform, backend and gateway lifecycles:
 
 - `charts/gpu-node-selector`: CRD, single Recreate operator Deployment, ServiceAccount, generated-equivalent RBAC and fake GPU DaemonSet. Fixed platform names deliberately allow only one installation per cluster. The plugin advertises two fake A100 devices by default; `plugin.devices` configures 1–256 simulated devices per GPU node.

@@ -1,8 +1,12 @@
-# Inference gateway — Days 5–9
+# Inference gateway — Days 5–13
 
 The gateway is a separate Go application under `cmd/inference-gateway/` and `internal/gateway/`. It discovers already-running inference pods and forwards POST /inference directly to a pod's IP and HTTP port. The operator and Kubernetes default scheduler retain responsibility for pod creation and placement.
 
 Day 5 implemented discovery/forwarding; Day 6 added fresh backend `/stats`, reservations and `round_robin`; Day 7 added `least_queue`. Day 8 adds `weighted`, choosing randomly in proportion to capacity, simulated service-time and outstanding-work weights. All three policies share eligibility and bounded admission. Round robin remains the default. The temporary `discovery_first` behavior has been removed. Backend admission remains authoritative for its queue/work-size limits.
+
+Day 10 adds [failure acceptance](inference-scheduler/day-10.md). Day 11 adds the separate [inference load client](inference-load.md) for bounded traffic, per-attempt CSV and JSON summaries. Its `-policy` flag verifies the gateway's configured policy; policy changes still use a gateway Helm upgrade.
+
+Day 12 retains repeated local comparisons. [Day 13](inference-scheduler/day-13.md) adds and passes [live Kubernetes acceptance](gateway-integration.md): actual image execution, namespace-scoped discovery, policy pod replacement, endpoint churn, expiry/recovery, overload/deadlines and active-request SIGTERM drain.
 
 ## Build and configuration
 
@@ -29,7 +33,7 @@ For a future running isolated cluster, native execution would be:
 
 Use `--policy least_queue` or `--policy weighted` in the same command to enable the respective policy. Omitting --policy continues to use round robin. Day 9 adds a separate `charts/inference-gateway` chart with `routing.policy` configuration; the existing platform and AIWorkload charts retain their ownership boundaries.
 
-The gateway must have network access to pod IPs. A host outside the Minikube pod network may not have that access; backend Service port-forwarding cannot substitute for direct pod routing. Day 9 includes a Dockerfile target, a built Linux ARM64 image archive and a Helm package. No gateway pod has been run in a live project cluster yet. Only one gateway instance per backend pool is supported in v1.
+The gateway must have network access to pod IPs. A host outside the Minikube pod network may not have that access; backend Service port-forwarding cannot substitute for direct pod routing. Day 9 includes a Dockerfile target, a built Linux ARM64 image archive and a Helm package. Day 13 validated the Dockerfile-built gateway in the live project cluster, including service-account authentication and real pod routing. Only one gateway instance per backend pool is supported in v1.
 
 In a pod, authentication uses its service account; only namespace-scoped `list` access to `discovery.k8s.io/endpointslices` is needed for this polling implementation. There are no Kubernetes writes, Pod/Node reads, Service proxy calls, or automatic fallback to the host's current kubeconfig context. Namespace/Service scoping is applied in both the API request and endpoint filtering. Local context selection leaves kubeconfig unchanged.
 
@@ -85,7 +89,7 @@ The policy becomes a pod-template startup argument. Schema and template guards r
 
 Defaults include CPU-worker placement, requests 100m/128Mi, memory limit 256Mi, non-root UID/GID, read-only root filesystem, dropped capabilities, RuntimeDefault seccomp, HTTP health/readiness probes and a 20-second termination grace. Set `nodeSelector: {}` when the cluster has no project CPU label. Image changes to the same mutable tag need an updated `imageID` config-digest annotation; the generated values file includes it. `make helm-gateway-remove` removes only this release and its gateway objects.
 
-Local envtest installed and upgraded an actual Helm release through all policies and verified Deployment generation changes, then uninstalled it without modifying a preexisting backend Service. Envtest runs no Deployment controller or pods, so this proves desired-state upgrade behavior rather than a live gateway rollout. Container/runtime/live scheduling validation remains pending. See the [Day 9 handoff](inference-scheduler/day-09.md).
+Local envtest installed and upgraded an actual Helm release through all policies and verified Deployment generation changes, then uninstalled it without modifying a preexisting backend Service. Envtest runs no Deployment controller or pods. Day 13 subsequently validated actual ARM64 container execution, scheduling and Helm policy pod replacement in Kubernetes. The [Day 9 handoff](inference-scheduler/day-09.md) retains its historical packaging-only scope; [Day 13](inference-scheduler/day-13.md) records the live evidence.
 
 ## Discovery
 

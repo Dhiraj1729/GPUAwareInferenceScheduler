@@ -1,6 +1,6 @@
-# Demonstration and verification
+# Optional placement demonstration and verification
 
-Commands in this guide target the isolated inference scheduler profile. Inherited validation results describe the original GPUNodeSelector project; see [current checks and remaining work](inference-scheduler/progress.md).
+For the complete current gateway demo on macOS, follow the [README](../README.md). This guide describes inherited placement/E2E exercises with additional free-GPU prerequisites; it is not the main request-routing walkthrough. Current results are in the [final handoff](inference-scheduler/final-handoff.md).
 
 For Helm deployment of the platform and mock Llama AIWorkloads, see [Helm deployment](helm.md). Keep Helm and legacy kubectl ownership separate; remove persistent Helm workloads before isolated demos.
 

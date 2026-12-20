@@ -74,7 +74,7 @@ case "$action" in
         k get --raw "/api/v1/namespaces/$ns/services/$name:$port/proxy/$path" | jq -e 'if has("status") then .status=="ok" or .status=="ready" else (.devices|length)>0 end'
       done
       printf '%s' '{"prompt":"helm verification"}' | k create --raw "/api/v1/namespaces/$ns/services/$name:$port/proxy/inference" -f - | jq -e '.response=="mock: helm verification" and (.devices|length)>0'
-      k -n "$ns" get pods -o json | jq -e --arg name "$name" --arg gpu "$GPU_NODE" --argjson n "$replicas" --arg count "$count" --arg product "$product" '[.items[]|select(.metadata.annotations["ai.dhiraj.io/workload-name"]==$name and .metadata.deletionTimestamp==null)] | length==$n and all(.[]; .spec.nodeName==$gpu and .spec.nodeSelector["ai.dhiraj.io/gpu-node"]=="true" and .spec.nodeSelector["ai.dhiraj.io/gpu-product"]==$product and .spec.containers[0].resources.requests["ai.dhiraj.io/gpu"]==$count and .spec.containers[0].resources.limits["ai.dhiraj.io/gpu"]==$count and any(.spec.tolerations[]; .key=="ai.dhiraj.io/gpu" and .operator=="Equal" and .value=="true" and .effect=="NoSchedule"))' >/dev/null
+      k -n "$ns" get pods -o json | jq -e --arg name "$name" --arg gpu "$GPU_NODE" --argjson n "$replicas" --arg count "$count" --arg product "$product" -f "$ROOT/scripts/lib/workload-placement.jq" >/dev/null
     done < <(jq -r '.items[]|[.metadata.name,.spec.port,.spec.replicas,.spec.gpu.count,.spec.gpu.product]|@tsv' <<<"$items")
     echo 'PASS: Helm workloads reconciled, placed on GPU worker, and served mock inference.'
     ;;

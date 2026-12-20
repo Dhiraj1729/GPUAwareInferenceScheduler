@@ -2,7 +2,7 @@
 
 Created 9 December 2026. This plan supersedes the copied GPUNodeSelector planning bundle for this project. Milestones are sequential checkpoints, not calendar dates. The original project and its historical evidence remain untouched. No Git repository, commit, remote, or publication is assumed.
 
-Status on 15 December 2026: Days 1–10 are implemented. [Day 5](day-05.md) records discovery/forwarding; [Day 6](day-06.md) round robin/stats; [Day 7](day-07.md) least queue; [Day 8](day-08.md) weighted routing; [Day 9](day-09.md) the built image archive, chart and Helm desired-state upgrades; [Day 10](day-10.md) all-policy local failure acceptance and bounded lifecycle checks. All three policies are available, with round robin still the default. The user reports completing the manual deployment/routing steps; Day 10 itself uses local HTTP and controlled EndpointSlices, with no cluster mutations. Automated live integration remains Day 13. Next is Day 11's bounded load generator and CSV summaries.
+Status on 21 December 2026: all fourteen checkpoints are implemented. [Days 5](day-05.md)–[10](day-10.md) cover gateway policies/packaging/failure acceptance; [Day 11](day-11.md) the load client; [Day 12](day-12.md) repeated local comparisons; [Day 13](day-13.md) real Kubernetes acceptance; [Day 14](day-14.md) the complete Mac README, diagrams, documentation and demo replay. Start with the [final handoff](final-handoff.md) and [README](../../README.md). Local measurements and live acceptance retain separate evidence, and inference/GPU identities remain CPU-only simulation. Original source and existing configuration are preserved; the project VM is returned to its stopped state. No publication is part of this work.
 
 ## Boundaries and decisions
 
